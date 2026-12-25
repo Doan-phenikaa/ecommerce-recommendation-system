@@ -77,10 +77,6 @@ export function LoginPage() {
           <span className="login-brand__mark" aria-hidden="true">M</span>
           <strong>MarketNest</strong>
         </Link>
-        <div className="login-topbar__meta" aria-label="Thông tin hỗ trợ">
-          <span><i aria-hidden="true">●</i> Tiếng Việt</span>
-          <span><i aria-hidden="true">?</i> Hỗ trợ</span>
-        </div>
       </header>
 
       <div className="login-workspace">
