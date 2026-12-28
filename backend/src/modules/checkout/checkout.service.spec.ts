@@ -17,6 +17,7 @@ import type { Product } from '../product/entities/product.entity.js';
 import { ProductStatus } from '../product/enums/product-status.enum.js';
 import { ShopStatus } from '../shop/enums/shop-status.enum.js';
 import type { ShippingConfigService } from '../shipping-config/shipping-config.service.js';
+import { CheckoutPreviewDto } from './dto/checkout-preview.dto.js';
 import { ConfirmCheckoutDto } from './dto/confirm-checkout.dto.js';
 import { CheckoutService } from './checkout.service.js';
 
@@ -56,10 +57,10 @@ describe('CheckoutService shipping and discount money rules', () => {
   const shippingFeeInCents = 3_000_000n;
 
   it('calculates no-discount, product-only, shipping-only and stacked totals', () => {
-    const productDiscount = service.calculateDiscountAmount(
-      subtotalInCents,
-      { type: DiscountType.PERCENT, value: '10' },
-    );
+    const productDiscount = service.calculateDiscountAmount(subtotalInCents, {
+      type: DiscountType.PERCENT,
+      value: '10',
+    });
     const shippingDiscount = service.calculateDiscountAmount(
       shippingFeeInCents,
       { type: DiscountType.FIXED, value: '20000' },
@@ -73,10 +74,7 @@ describe('CheckoutService shipping and discount money rules', () => {
       81_000_000n,
     );
     expect(
-      subtotalInCents -
-        productDiscount +
-        shippingFeeInCents -
-        shippingDiscount,
+      subtotalInCents - productDiscount + shippingFeeInCents - shippingDiscount,
     ).toBe(73_000_000n);
   });
 
@@ -154,10 +152,7 @@ describe('CheckoutService shipping and discount money rules', () => {
     const loadedItems = [{ cartItemId: '10' }] as CartItem[];
 
     expect(() =>
-      service.ensureAllSelectedCartItemsWereLoaded(
-        ['10', '11'],
-        loadedItems,
-      ),
+      service.ensureAllSelectedCartItemsWereLoaded(['10', '11'], loadedItems),
     ).toThrow('do not belong to this cart');
   });
 });
@@ -221,6 +216,7 @@ describe('CheckoutService confirmCheckout', () => {
     reservedQuantity: 1,
   } as Inventory;
 
+  const productRepository = { findOne: vi.fn() };
   const customerTransactionRepository = { findOneBy: vi.fn() };
   const cartTransactionRepository = { createQueryBuilder: vi.fn() };
   const cartItemTransactionRepository = { createQueryBuilder: vi.fn() };
@@ -247,6 +243,12 @@ describe('CheckoutService confirmCheckout', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    product.status = ProductStatus.APPROVED;
+    product.category.status = CategoryStatus.ACTIVE;
+    product.shop.status = ShopStatus.ACTIVE;
+    cartItem.quantity = 2;
+    product.inventory = inventory;
+    productRepository.findOne.mockResolvedValue(product);
     inventory.quantity = 10;
     inventory.reservedQuantity = 1;
     customerTransactionRepository.findOneBy.mockResolvedValue(customer);
@@ -259,7 +261,9 @@ describe('CheckoutService confirmCheckout', () => {
         createQueryChain({ getMany: vi.fn().mockResolvedValue([cartItem]) }),
       )
       .mockReturnValueOnce(
-        createQueryChain({ execute: vi.fn().mockResolvedValue({ affected: 1 }) }),
+        createQueryChain({
+          execute: vi.fn().mockResolvedValue({ affected: 1 }),
+        }),
       );
     inventoryTransactionRepository.createQueryBuilder.mockReturnValue(
       createQueryChain({ getMany: vi.fn().mockResolvedValue([inventory]) }),
@@ -289,6 +293,8 @@ describe('CheckoutService confirmCheckout', () => {
     );
     manager.getRepository.mockImplementation((entity) => {
       switch (entity.name) {
+        case 'Product':
+          return productRepository;
         case 'Customer':
           return customerTransactionRepository;
         case 'Cart':
@@ -311,13 +317,195 @@ describe('CheckoutService confirmCheckout', () => {
     lockConfig.mockResolvedValue({ defaultShippingFee: '30000.00' });
 
     service = new CheckoutService(
-      {} as Repository<Customer>,
+      customerTransactionRepository as unknown as Repository<Customer>,
       {} as Repository<Cart>,
       {} as Repository<CartItem>,
       {} as Repository<Discount>,
-      { transaction } as unknown as DataSource,
-      { lockConfig } as unknown as ShippingConfigService,
+      {
+        transaction,
+        getRepository: () => productRepository,
+      } as unknown as DataSource,
+      { lockConfig, getConfig: lockConfig } as unknown as ShippingConfigService,
     );
+  });
+
+  it.each(['empty', 'unrelated', 'same product'])(
+    'direct Buy Now with %s cart purchases exactly 2 without accessing cart',
+    async (mode) => {
+      cartItem.quantity = 3;
+      const storedItems =
+        mode === 'empty'
+          ? []
+          : [
+              {
+                cartItemId: '601',
+                productId: mode === 'unrelated' ? '999' : '301',
+                quantity: 3,
+              },
+            ];
+      const storedBefore = structuredClone(storedItems);
+      cartItemTransactionRepository.createQueryBuilder
+        .mockReset()
+        .mockReturnValue(
+          createQueryChain({ getMany: vi.fn().mockResolvedValue(storedItems) }),
+        );
+      const before = {
+        cartItemId: cartItem.cartItemId,
+        productId: cartItem.productId,
+        quantity: cartItem.quantity,
+      };
+      const result = await service.confirmCheckout('10', {
+        productId: '301',
+        quantity: 2,
+        shippingAddress: 'Address',
+      });
+      expect(result.orders[0].items).toEqual([
+        expect.objectContaining({
+          productId: '301',
+          quantity: 2,
+          unitPrice: '100000.00',
+          subtotal: '200000.00',
+        }),
+      ]);
+      expect(storedItems).toEqual(storedBefore);
+      expect(productRepository.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { productId: '301' } }),
+      );
+      expect(inventory.reservedQuantity).toBe(3);
+      expect({
+        cartItemId: cartItem.cartItemId,
+        productId: cartItem.productId,
+        quantity: cartItem.quantity,
+      }).toEqual(before);
+      expect(
+        cartTransactionRepository.createQueryBuilder,
+      ).not.toHaveBeenCalled();
+      expect(
+        cartItemTransactionRepository.createQueryBuilder,
+      ).not.toHaveBeenCalled();
+      expect(
+        manager.getRepository.mock.calls.map(([entity]) => entity.name),
+      ).not.toContain('CartItem');
+    },
+  );
+
+  it('previews direct purchase without cart, using server prices and eligibility', async () => {
+    const result = await service.previewCheckout('10', {
+      productId: '301',
+      quantity: 2,
+    });
+    expect(result.shopGroups[0].items).toEqual([
+      expect.objectContaining({
+        cartItemId: null,
+        productId: '301',
+        quantity: 2,
+        subtotal: '200000.00',
+      }),
+    ]);
+    expect(inventory.reservedQuantity).toBe(1);
+    expect(
+      cartItemTransactionRepository.createQueryBuilder,
+    ).not.toHaveBeenCalled();
+  });
+
+  it.each([0, -1, 1.5, '2', null, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects direct quantity %s before transaction',
+    async (quantity) => {
+      await expect(
+        service.confirmCheckout('10', {
+          productId: '301',
+          quantity,
+          shippingAddress: 'Address',
+        } as never),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { selectedCartItemIds: ['601'], productId: '301', quantity: 2 },
+    { selectedCartItemIds: [], productId: '301', quantity: 2 },
+    { productId: '301' },
+    { quantity: 2 },
+    { productId: 'invalid', quantity: 2 },
+  ])('rejects ambiguous/incomplete selection %j', async (selection) => {
+    await expect(
+      service.previewCheckout('10', selection as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.confirmCheckout('10', {
+        ...selection,
+        shippingAddress: 'Address',
+      } as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'unapproved',
+    'inactive category',
+    'inactive shop',
+    'stock',
+    'missing product',
+  ])('rejects %s without touching cart', async (invalid) => {
+    if (invalid === 'unapproved') product.status = ProductStatus.PENDING;
+    if (invalid === 'inactive category')
+      product.category.status = 'INACTIVE' as never;
+    if (invalid === 'inactive shop') product.shop.status = 'INACTIVE' as never;
+    if (invalid === 'stock') inventory.quantity = 2;
+    if (invalid === 'missing product')
+      productRepository.findOne.mockResolvedValue(null);
+    const before = structuredClone(cartItem);
+    await expect(
+      service.confirmCheckout('10', {
+        productId: '301',
+        quantity: 2,
+        shippingAddress: 'Address',
+      }),
+    ).rejects.toThrow();
+    await expect(
+      service.previewCheckout('10', { productId: '301', quantity: 2 }),
+    ).rejects.toThrow();
+    expect(cartItem).toEqual(before);
+    expect(orderGroupTransactionRepository.save).not.toHaveBeenCalled();
+    expect(
+      cartItemTransactionRepository.createQueryBuilder,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('leaves cart untouched on order save failure and propagates transaction failure', async () => {
+    const before = structuredClone(cartItem);
+    orderTransactionRepository.save.mockRejectedValueOnce(
+      new Error('save failed'),
+    );
+    await expect(
+      service.confirmCheckout('10', {
+        productId: '301',
+        quantity: 2,
+        shippingAddress: 'Address',
+      }),
+    ).rejects.toThrow('save failed');
+    expect(cartItem).toEqual(before);
+    expect(
+      cartItemTransactionRepository.createQueryBuilder,
+    ).not.toHaveBeenCalled();
+    expect(inventoryTransactionRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('accepts direct selection through both HTTP DTOs without stripping fields', async () => {
+    for (const dto of [
+      plainToInstance(CheckoutPreviewDto, { productId: '301', quantity: 2 }),
+      plainToInstance(ConfirmCheckoutDto, {
+        productId: '301',
+        quantity: 2,
+        shippingAddress: 'Address',
+      }),
+    ]) {
+      expect(
+        await validate(dto, { whitelist: true, forbidNonWhitelisted: true }),
+      ).toEqual([]);
+      expect(dto.productId).toBe('301');
+    }
   });
 
   it('creates an order group, order and order items and reserves stock', async () => {

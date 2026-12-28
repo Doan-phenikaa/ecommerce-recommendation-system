@@ -144,6 +144,7 @@ function ProductDetailContent({ product, categoryName, relatedProducts, isRelate
   const [isWishlistUpdating, setIsWishlistUpdating] = useState(false);
   const [wishlistError, setWishlistError] = useState('');
   const [isAddingToCart, setIsAddingToCart] = useState(false);
+  const purchaseSubmission = useRef(false);
   const [isBuyingNow, setIsBuyingNow] = useState(false);
   const [cartError, setCartError] = useState('');
   const [feedbackMessage, setFeedbackMessage] = useState('');
@@ -229,8 +230,9 @@ function ProductDetailContent({ product, categoryName, relatedProducts, isRelate
     setQuantity((current) => Math.min(availableQuantity, current + 1));
   };
   const handleAddToCart = async () => {
-    if (isOutOfStock || isAddingToCart || isBuyingNow) return;
+    if (isOutOfStock || isAddingToCart || isBuyingNow || purchaseSubmission.current) return;
 
+    purchaseSubmission.current = true;
     setIsAddingToCart(true);
     setCartError('');
 
@@ -242,20 +244,21 @@ function ProductDetailContent({ product, categoryName, relatedProducts, isRelate
         getApiErrorMessage(error, 'Không thể thêm sản phẩm vào giỏ hàng.'),
       );
     } finally {
+      purchaseSubmission.current = false;
       setIsAddingToCart(false);
     }
   };
 
   const handleBuyNow = async () => {
-    if (isOutOfStock || isAddingToCart || isBuyingNow) return;
+    if (isOutOfStock || isAddingToCart || isBuyingNow || purchaseSubmission.current) return;
 
+    purchaseSubmission.current = true;
     setIsBuyingNow(true);
     setCartError('');
     setFeedbackMessage('');
 
     try {
-      await addToCart(product.productId, quantity);
-      navigate('/checkout');
+      navigate('/checkout', { state: { productId: product.productId, quantity } });
     } catch (error: unknown) {
       setCartError(
         getApiErrorMessage(
@@ -263,6 +266,7 @@ function ProductDetailContent({ product, categoryName, relatedProducts, isRelate
           'Không thể chuẩn bị sản phẩm để đặt hàng.',
         ),
       );
+      purchaseSubmission.current = false;
       setIsBuyingNow(false);
     }
   };

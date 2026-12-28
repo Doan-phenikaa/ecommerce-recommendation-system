@@ -1,29 +1,11 @@
+import { CheckoutSelectionDto } from './checkout-selection.dto.js';
 import { Transform } from 'class-transformer';
-import {
-  ArrayMinSize,
-  ArrayUnique,
-  IsArray,
-  IsNotEmpty,
-  IsString,
-  Matches,
-  MaxLength,
-  ValidateIf,
-} from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength, ValidateIf } from 'class-validator';
 
 const trimString = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
-export class ConfirmCheckoutDto {
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayUnique()
-  @IsString({ each: true })
-  @Matches(/^[1-9]\d*$/, {
-    each: true,
-    message: 'Each selectedCartItemId must be a positive integer string',
-  })
-  selectedCartItemIds: string[];
-
+export class ConfirmCheckoutDto extends CheckoutSelectionDto {
   @Transform(trimString)
   @IsString()
   @IsNotEmpty()

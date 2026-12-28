@@ -1,8 +1,8 @@
-export type CheckoutDiscountType = 'PERCENT' | 'FIXED';
-export type CheckoutDiscountTarget = 'PRODUCT' | 'SHIPPING';
+export type CheckoutDiscountType = "PERCENT" | "FIXED";
+export type CheckoutDiscountTarget = "PRODUCT" | "SHIPPING";
 
 export interface CheckoutPreviewItem {
-  cartItemId: string;
+  cartItemId: string | null;
   productId: string;
   name: string;
   imageUrl: string | null;
@@ -46,26 +46,23 @@ export interface CheckoutPreviewResponse {
   finalTotal: string;
 }
 
-export interface CheckoutPreviewRequest {
-  selectedCartItemIds: string[];
+export type CheckoutSelection =
+  | { selectedCartItemIds: string[]; productId?: never; quantity?: never }
+  | { productId: string; quantity: number; selectedCartItemIds?: never };
+export type CheckoutPreviewRequest = CheckoutSelection & {
   productDiscountCode?: string;
   shippingDiscountCode?: string;
-}
+};
 
-export interface ConfirmCheckoutRequest {
-  selectedCartItemIds: string[];
+export type ConfirmCheckoutRequest = CheckoutSelection & {
   shippingAddress: string;
   shippingMethod?: string;
   productDiscountCode?: string;
   shippingDiscountCode?: string;
-}
+};
 
 export type CheckoutOrderStatus =
-  | 'PENDING'
-  | 'CONFIRMED'
-  | 'SHIPPING'
-  | 'COMPLETED'
-  | 'CANCELLED';
+  "PENDING" | "CONFIRMED" | "SHIPPING" | "COMPLETED" | "CANCELLED";
 
 export interface ConfirmCheckoutOrderItem {
   orderItemId: string;
@@ -103,4 +100,3 @@ export interface ConfirmCheckoutResponse {
   orders: ConfirmCheckoutOrder[];
   createdAt: string;
 }
-

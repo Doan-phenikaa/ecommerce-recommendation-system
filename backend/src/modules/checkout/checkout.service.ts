@@ -26,7 +26,7 @@ import { CheckoutPreviewDto } from './dto/checkout-preview.dto.js';
 import { ConfirmCheckoutDto } from './dto/confirm-checkout.dto.js';
 
 export interface CheckoutPreviewItem {
-  cartItemId: string;
+  cartItemId: string | null;
   productId: string;
   name: string;
   imageUrl: string | null;
@@ -80,8 +80,14 @@ interface PreviewShopGroupAccumulator {
   subtotalInCents: bigint;
 }
 
+interface CheckoutSourceItem {
+  cartItemId?: string;
+  productId: string;
+  quantity: number;
+  product: Product;
+}
 interface ConfirmCheckoutLine {
-  cartItem: CartItem;
+  cartItem: CheckoutSourceItem;
   product: Product;
   inventory: Inventory;
   subtotalInCents: bigint;
@@ -160,38 +166,44 @@ export class CheckoutService {
     userId: string,
     checkoutPreviewDto: CheckoutPreviewDto,
   ): Promise<CheckoutPreviewResponse> {
-    const selectedCartItemIds = this.validateSelectedCartItemIds(
-      checkoutPreviewDto?.selectedCartItemIds,
-    );
+    const selectedCartItemIds = this.validateSelection(checkoutPreviewDto);
     const customer = await this.customerRepository.findOneBy({ userId });
 
     if (!customer) {
       throw new NotFoundException('Customer profile not found');
     }
 
-    const cart = await this.cartRepository.findOneBy({
-      customerId: customer.customerId,
-    });
+    let cartItems: CheckoutSourceItem[];
+    if (selectedCartItemIds === null) {
+      cartItems = await this.loadDirectItem(
+        this.dataSource.getRepository(Product),
+        checkoutPreviewDto,
+      );
+    } else {
+      const cart = await this.cartRepository.findOneBy({
+        customerId: customer.customerId,
+      });
 
-    if (!cart) {
-      throw new BadRequestException('Cart is empty');
+      if (!cart) {
+        throw new BadRequestException('Cart is empty');
+      }
+
+      cartItems = await this.cartItemRepository
+        .createQueryBuilder('cartItem')
+        .innerJoinAndSelect('cartItem.product', 'product')
+        .innerJoinAndSelect('product.shop', 'shop')
+        .innerJoinAndSelect('product.category', 'category')
+        .leftJoinAndSelect('product.inventory', 'inventory')
+        .where('cartItem.cartId = :cartId', { cartId: cart.cartId })
+        .andWhere('cartItem.cartItemId IN (:...selectedCartItemIds)', {
+          selectedCartItemIds,
+        })
+        .orderBy('cartItem.createdAt', 'ASC')
+        .addOrderBy('cartItem.cartItemId', 'ASC')
+        .getMany();
+
+      this.ensureAllSelectedCartItemsWereLoaded(selectedCartItemIds, cartItems);
     }
-
-    const cartItems = await this.cartItemRepository
-      .createQueryBuilder('cartItem')
-      .innerJoinAndSelect('cartItem.product', 'product')
-      .innerJoinAndSelect('product.shop', 'shop')
-      .innerJoinAndSelect('product.category', 'category')
-      .leftJoinAndSelect('product.inventory', 'inventory')
-      .where('cartItem.cartId = :cartId', { cartId: cart.cartId })
-      .andWhere('cartItem.cartItemId IN (:...selectedCartItemIds)', {
-        selectedCartItemIds,
-      })
-      .orderBy('cartItem.createdAt', 'ASC')
-      .addOrderBy('cartItem.cartItemId', 'ASC')
-      .getMany();
-
-    this.ensureAllSelectedCartItemsWereLoaded(selectedCartItemIds, cartItems);
 
     const groupsByShop = new Map<string, PreviewShopGroupAccumulator>();
     let cartSubtotalInCents = 0n;
@@ -248,7 +260,7 @@ export class CheckoutService {
       }
 
       shopGroup.items.push({
-        cartItemId: cartItem.cartItemId,
+        cartItemId: cartItem.cartItemId ?? null,
         productId: product.productId,
         name: product.name,
         imageUrl: product.imageUrl,
@@ -331,9 +343,7 @@ export class CheckoutService {
     userId: string,
     confirmCheckoutDto: ConfirmCheckoutDto,
   ): Promise<ConfirmCheckoutResponse> {
-    const selectedCartItemIds = this.validateSelectedCartItemIds(
-      confirmCheckoutDto?.selectedCartItemIds,
-    );
+    const selectedCartItemIds = this.validateSelection(confirmCheckoutDto);
     const transactionResult = await this.dataSource.transaction(
       async (manager) => {
         const customer = await manager
@@ -344,37 +354,47 @@ export class CheckoutService {
           throw new NotFoundException('Customer profile not found');
         }
 
-        const cart = await manager
-          .getRepository(Cart)
-          .createQueryBuilder('cart')
-          .setLock('pessimistic_write')
-          .where('cart.customerId = :customerId', {
-            customerId: customer.customerId,
-          })
-          .getOne();
+        let cart: Cart | null = null;
+        let cartItems: CheckoutSourceItem[];
+        let cartItemRepository: Repository<CartItem> | undefined;
+        if (selectedCartItemIds === null) {
+          cartItems = await this.loadDirectItem(
+            manager.getRepository(Product),
+            confirmCheckoutDto,
+          );
+        } else {
+          cartItemRepository = manager.getRepository(CartItem);
+          cart = await manager
+            .getRepository(Cart)
+            .createQueryBuilder('cart')
+            .setLock('pessimistic_write')
+            .where('cart.customerId = :customerId', {
+              customerId: customer.customerId,
+            })
+            .getOne();
 
-        if (!cart) {
-          throw new BadRequestException('Cart is empty');
-        }
+          if (!cart) {
+            throw new BadRequestException('Cart is empty');
+          }
 
-        const cartItemRepository = manager.getRepository(CartItem);
-        const cartItems = await cartItemRepository
-          .createQueryBuilder('cartItem')
-          .setLock('pessimistic_write')
-          .innerJoinAndSelect('cartItem.product', 'product')
-          .innerJoinAndSelect('product.shop', 'shop')
-          .innerJoinAndSelect('product.category', 'category')
-          .where('cartItem.cartId = :cartId', { cartId: cart.cartId })
-          .andWhere('cartItem.cartItemId IN (:...selectedCartItemIds)', {
+          cartItems = await cartItemRepository
+            .createQueryBuilder('cartItem')
+            .setLock('pessimistic_write')
+            .innerJoinAndSelect('cartItem.product', 'product')
+            .innerJoinAndSelect('product.shop', 'shop')
+            .innerJoinAndSelect('product.category', 'category')
+            .where('cartItem.cartId = :cartId', { cartId: cart.cartId })
+            .andWhere('cartItem.cartItemId IN (:...selectedCartItemIds)', {
+              selectedCartItemIds,
+            })
+            .orderBy('cartItem.cartItemId', 'ASC')
+            .getMany();
+
+          this.ensureAllSelectedCartItemsWereLoaded(
             selectedCartItemIds,
-          })
-          .orderBy('cartItem.cartItemId', 'ASC')
-          .getMany();
-
-        this.ensureAllSelectedCartItemsWereLoaded(
-          selectedCartItemIds,
-          cartItems,
-        );
+            cartItems,
+          );
+        }
 
         const inventoriesByProductId = await this.lockInventories(
           manager,
@@ -505,18 +525,20 @@ export class CheckoutService {
           await manager.getRepository(Discount).save(usedDiscounts);
         }
 
-        const deleteResult = await cartItemRepository
-          .createQueryBuilder()
-          .delete()
-          .from(CartItem)
-          .where('"cart_id" = :cartId', { cartId: cart.cartId })
-          .andWhere('"cart_item_id" IN (:...selectedCartItemIds)', {
-            selectedCartItemIds,
-          })
-          .execute();
+        if (selectedCartItemIds !== null && cart && cartItemRepository) {
+          const deleteResult = await cartItemRepository
+            .createQueryBuilder()
+            .delete()
+            .from(CartItem)
+            .where('"cart_id" = :cartId', { cartId: cart.cartId })
+            .andWhere('"cart_item_id" IN (:...selectedCartItemIds)', {
+              selectedCartItemIds,
+            })
+            .execute();
 
-        if (deleteResult.affected !== selectedCartItemIds.length) {
-          throw new Error('Selected cart items changed during checkout');
+          if (deleteResult.affected !== selectedCartItemIds.length) {
+            throw new Error('Selected cart items changed during checkout');
+          }
         }
 
         return {
@@ -676,7 +698,7 @@ export class CheckoutService {
   }
 
   private groupAndValidateCartItems(
-    cartItems: CartItem[],
+    cartItems: CheckoutSourceItem[],
     inventoriesByProductId: Map<string, Inventory>,
   ): {
     shopGroups: ConfirmShopGroupAccumulator[];
@@ -751,6 +773,38 @@ export class CheckoutService {
     };
   }
 
+  private validateSelection(value: CheckoutPreviewDto): string[] | null {
+    if (value?.productId !== undefined || value?.quantity !== undefined) {
+      if (
+        value.selectedCartItemIds !== undefined ||
+        typeof value.productId !== 'string' ||
+        !/^[1-9]\d*$/.test(value.productId) ||
+        !Number.isSafeInteger(value.quantity) ||
+        value.quantity! < 1
+      ) {
+        throw new BadRequestException(
+          'Provide either selectedCartItemIds or productId and positive integer quantity',
+        );
+      }
+      return null;
+    }
+    return this.validateSelectedCartItemIds(value?.selectedCartItemIds);
+  }
+
+  private async loadDirectItem(
+    repository: Repository<Product>,
+    selection: CheckoutPreviewDto,
+  ): Promise<CheckoutSourceItem[]> {
+    const product = await repository.findOne({
+      where: { productId: selection.productId },
+      relations: { shop: true, category: true, inventory: true },
+    });
+    if (!product) throw new NotFoundException('Product not found');
+    return [
+      { productId: product.productId, quantity: selection.quantity!, product },
+    ];
+  }
+
   private validateSelectedCartItemIds(value: unknown): string[] {
     if (!Array.isArray(value) || value.length === 0) {
       throw new BadRequestException(
@@ -782,7 +836,7 @@ export class CheckoutService {
 
   private ensureAllSelectedCartItemsWereLoaded(
     selectedCartItemIds: string[],
-    cartItems: CartItem[],
+    cartItems: CheckoutSourceItem[],
   ): void {
     if (cartItems.length !== selectedCartItemIds.length) {
       throw new BadRequestException(

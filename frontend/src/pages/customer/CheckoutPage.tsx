@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { parseCheckoutSelection } from '../../utils/checkout-selection';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { confirmCheckout, getCheckoutPreview } from '../../api/checkout.api';
 import { getCustomerProfile } from '../../api/customer-profile.api';
@@ -91,17 +92,9 @@ export function CheckoutPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
-  const selectedCartItemIds = useMemo(() => {
-    const value = (location.state as { selectedCartItemIds?: unknown } | null)?.selectedCartItemIds;
-    if (!Array.isArray(value)) return [];
-    const validIds = value.filter(
-      (cartItemId): cartItemId is string =>
-        typeof cartItemId === 'string' && /^[1-9]\d*$/.test(cartItemId),
-    );
-    return validIds.length === value.length && new Set(validIds).size === validIds.length
-      ? validIds
-      : [];
-  }, [location.state]);
+  const selection = useMemo(() => parseCheckoutSelection(location.state), [location.state]);
+  const orderSubmission = useRef(false);
+  const paymentSubmission = useRef(false);
   const [preview, setPreview] = useState<CheckoutPreviewResponse | null>(null);
   const [customerName, setCustomerName] = useState(user?.fullName ?? 'Khách hàng MarketNest');
   const [phone, setPhone] = useState(user?.phone ?? '');
@@ -115,10 +108,10 @@ export function CheckoutPage() {
   const [selectedPaymentOption, setSelectedPaymentOption] = useState<CheckoutPaymentOption>('COD');
   const [createdOrder, setCreatedOrder] = useState<CreatedOrder | null>(null);
   const [submissionPhase, setSubmissionPhase] = useState<SubmissionPhase>('idle');
-  const [isLoading, setIsLoading] = useState(selectedCartItemIds.length > 0);
+  const [isLoading, setIsLoading] = useState(selection !== null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [previewError, setPreviewError] = useState(
-    selectedCartItemIds.length > 0
+    selection !== null
       ? ''
       : 'Vui lòng chọn ít nhất một sản phẩm từ giỏ hàng.',
   );
@@ -133,13 +126,13 @@ export function CheckoutPage() {
   useEffect(() => {
     let isCurrent = true;
 
-    if (selectedCartItemIds.length === 0) {
+    if (selection === null) {
       return () => {
         isCurrent = false;
       };
     }
 
-    void getCheckoutPreview({ selectedCartItemIds })
+    void getCheckoutPreview(selection)
       .then((response) => {
         if (isCurrent) setPreview(response);
       })
@@ -153,7 +146,7 @@ export function CheckoutPage() {
     return () => {
       isCurrent = false;
     };
-  }, [selectedCartItemIds]);
+  }, [selection]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -195,14 +188,14 @@ export function CheckoutPage() {
     productDiscountCode = preview?.productDiscount?.code ?? '',
     shippingDiscountCode = preview?.shippingDiscount?.code ?? '',
   ) => {
-    if (isRefreshing || isSubmitting || isOrderLocked) return;
+    if (!selection || isRefreshing || isSubmitting || isOrderLocked) return;
     setIsRefreshing(true);
     setPreviewError('');
     setCheckoutError('');
 
     try {
       const response = await getCheckoutPreview({
-        selectedCartItemIds,
+        ...selection,
         productDiscountCode: productDiscountCode || undefined,
         shippingDiscountCode: shippingDiscountCode || undefined,
       });
@@ -217,7 +210,8 @@ export function CheckoutPage() {
   };
 
   const createPaymentForOrder = async (order: CreatedOrder) => {
-    if (submissionPhase === 'payment') return;
+    if (paymentSubmission.current) return;
+    paymentSubmission.current = true;
     setSubmissionPhase('payment');
     setPaymentError('');
 
@@ -234,6 +228,8 @@ export function CheckoutPage() {
     } catch (error: unknown) {
       setPaymentError(getApiErrorMessage(error, 'Không thể tạo thanh toán.'));
       setSubmissionPhase('idle');
+    } finally {
+      paymentSubmission.current = false;
     }
   };
 
@@ -289,7 +285,7 @@ export function CheckoutPage() {
   };
 
   const handleConfirm = async () => {
-    if (!preview || isSubmitting || previewError || createdOrder) return;
+    if (!selection || !preview || isSubmitting || previewError || createdOrder || orderSubmission.current) return;
     const normalizedAddress = shippingAddress.trim();
 
     if (!normalizedAddress) {
@@ -302,13 +298,14 @@ export function CheckoutPage() {
       return;
     }
 
+    orderSubmission.current = true;
     setSubmissionPhase('order');
     setCheckoutError('');
     setPaymentError('');
 
     try {
       const response = await confirmCheckout({
-        selectedCartItemIds,
+        ...selection,
         shippingAddress: normalizedAddress,
         productDiscountCode: preview.productDiscount?.code,
         shippingDiscountCode: preview.shippingDiscount?.code,
@@ -326,6 +323,7 @@ export function CheckoutPage() {
     } catch (error: unknown) {
       setCheckoutError(getApiErrorMessage(error, 'Không thể tạo đơn hàng.'));
       setSubmissionPhase('idle');
+      orderSubmission.current = false;
     }
   };
 
@@ -436,7 +434,7 @@ export function CheckoutPage() {
                   <header><strong>{group.shopName}</strong><span>{group.items.length} mặt hàng</span></header>
                   <div>
                     {group.items.map((item) => (
-                      <div className="checkout-item" key={item.cartItemId}>
+                      <div className="checkout-item" key={item.cartItemId ?? item.productId}>
                         <Link className="checkout-item__media" to={`/products/${item.productId}`}>
                           {item.imageUrl
                             ? <img src={item.imageUrl} alt={item.name} />
