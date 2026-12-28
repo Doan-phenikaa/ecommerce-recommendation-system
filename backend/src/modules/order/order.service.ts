@@ -303,6 +303,7 @@ export class OrderService {
 
       await this.lockOrderGroup(manager, order.orderGroupId);
       const payment = await this.lockPayment(manager, order.orderGroupId);
+      await this.updateInventoryForFinalStatus(manager, orderItems, true);
       await this.completeCodPaymentIfEligible(
         manager,
         order.orderGroupId,
