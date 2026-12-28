@@ -1,19 +1,10 @@
-import axios from 'axios';
-import { AUTH_STORAGE_KEYS } from '../utils/auth-storage';
+import axios from "axios";
+import { getSessionStore } from "../utils/session-store";
+import { installSessionInterceptors } from "./session-interceptors";
 
 export const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
+  headers: { "Content-Type": "application/json" },
 });
-
-api.interceptors.request.use((config) => {
-  const accessToken = localStorage.getItem(AUTH_STORAGE_KEYS.accessToken);
-
-  if (accessToken) {
-    config.headers.Authorization = `Bearer ${accessToken}`;
-  }
-
-  return config;
-});
+const dispose = installSessionInterceptors(api, getSessionStore());
+if (import.meta.hot) import.meta.hot.dispose(dispose);
